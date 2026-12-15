@@ -1224,6 +1224,15 @@ class MediaApps
         }
     }
 
+    public function pushSkipReason($mediaApp, $inprogress, $finished, $watch = [])
+    {
+        if (intval($mediaApp['platform'] ?? 0) == MediaPlatforms::SILO && ($finished || $inprogress)) {
+            return $this->siloPushSkip($inprogress, $finished, $watch, $this->resumeCutoff());
+        }
+
+        return '';
+    }
+
     /*
      * Oldest view time a resume point may carry, from the main Plex server's
      * Continue Watching window. Plex's default is 16 weeks.

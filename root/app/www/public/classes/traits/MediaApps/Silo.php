@@ -16,6 +16,8 @@ trait Silo
 {
     protected $siloCatalogs   = [];
     protected $siloProfileIds = [];
+    // Silo's playback.min_resume_threshold default; it discards a smaller position.
+    protected $siloMinResumePct = 5;
 
     /*
      * Silo answers 429 under bulk paging. The wait follows Retry-After, and
@@ -500,6 +502,12 @@ trait Silo
                 return ['error' => false, 'code' => 0, 'skipped' => $item['skip']];
             }
             $curl = $this->siloCurl(sprintf(MediaAppEndpoints::ENDPOINT_SILO_SYNC_PROGRESS, $url), $headers, 'POST', json_encode(['items' => [$item]]));
+            $result = $this->siloProgressResult(intval($curl['code'] ?? 0), $curl['response'] ?? []);
+            if ($result['error']) {
+                $this->siloLog('setWatchStatus item=' . $remoteId . ' user=' . ($user['remote_id'] ?? '') . ' failed code=' . $result['code'] . ' ' . $result['reason']);
+            }
+
+            return $result;
         } else {
             $curl = $this->siloCurl(sprintf(MediaAppEndpoints::ENDPOINT_SILO_WATCHED, $url, rawurlencode($remoteId)), $headers, 'DELETE');
         }
@@ -509,6 +517,41 @@ trait Silo
         }
 
         return ['error' => $code < 200 || $code > 299, 'code' => $code];
+    }
+
+    /*
+     * The same decision the live push makes, so a dry run plans only writes
+     * that would be sent. Returns the skip reason, or '' when the item is sent.
+     */
+    public function siloPushSkip($inprogress, $finished, $watch, $resumeCutoff)
+    {
+        $item = $this->siloProgressItem('', $inprogress, $finished, $watch, $resumeCutoff);
+
+        return strval($item['skip'] ?? '');
+    }
+
+    /*
+     * Silo answers 200 for a batch even when an item failed, so each item's
+     * status is read and only "success" counts.
+     */
+    public function siloProgressResult($code, $response)
+    {
+        $code = intval($code);
+        if ($code < 200 || $code > 299) {
+            return ['error' => true, 'code' => $code, 'reason' => ''];
+        }
+        $items = is_array($response['items'] ?? null) ? $response['items'] : [];
+        if (!$items) {
+            return ['error' => true, 'code' => $code, 'reason' => 'no item status in the response'];
+        }
+        foreach ($items as $entry) {
+            $status = strval($entry['status'] ?? '');
+            if ($status != 'success') {
+                return ['error' => true, 'code' => $code, 'reason' => 'item status ' . ($status ?: 'missing')];
+            }
+        }
+
+        return ['error' => false, 'code' => $code, 'reason' => ''];
     }
 
     public function siloProgressItem($remoteId, $inprogress, $finished, $watch, $resumeCutoff)
@@ -523,6 +566,9 @@ trait Silo
         }
         if (!$finished && $resumeCutoff && $viewedAt < $resumeCutoff) {
             return ['skip' => 'resume point older than continue watching window'];
+        }
+        if (!$finished && $runtime > 0 && intval($inprogress) > 0 && intval($inprogress) * 100 < $runtime * $this->siloMinResumePct) {
+            return ['skip' => 'resume point under the min resume threshold'];
         }
 
         return [
