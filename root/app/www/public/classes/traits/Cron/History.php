@@ -739,6 +739,20 @@ trait History
                 $row       = $existing[$userId][$type][intval($item['id'])] ?? [];
                 $dbChanged = !$row || !watchStatesEqual($row, $merged);
                 $needsPush = $both && empty($member['watch_error']) && !watchStateSatisfies($gathered ?? [], $merged);
+                $pushSkip  = $needsPush ? $mediaApps->pushSkipReason($app, intval($merged['inprogress'] ?? 0), intval($merged['finished'] ?? 0), $merged) : '';
+                if ($pushSkip != '' && $dry) {
+                    $needsPush = false;
+                    $drySkips[] = [
+                        'type'    => $type,
+                        'item_id' => intval($item['id']),
+                        'label'   => $item['label'],
+                        'app'     => $app,
+                        'user'    => $user,
+                        'watch'   => $merged,
+                        'library' => $library,
+                        'reason'  => $pushSkip,
+                    ];
+                }
                 if ($dbChanged && !$dry) {
                     $saved                                         = $type == 'movie'
                         ? $this->database->saveUserMovieLink($row, $item['id'], $userId, $platform, $merged['started'], $merged['inprogress'], $merged['finished'])
@@ -765,7 +779,9 @@ trait History
                             $mediaApps->setWatchStatus($app, $user, $remote, $merged['started'], $merged['inprogress'], $merged['finished'], $merged);
                         }
                     }
-                    $this->addStat('pushed', 1, $app);
+                    if (!is_array($pushed) || (empty($pushed['skipped']) && empty($pushed['error']))) {
+                        $this->addStat('pushed', 1, $app);
+                    }
                 }
                 if ($dry && ($dbChanged || $needsPush)) {
                     $dryPlans[] = [
